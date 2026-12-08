@@ -34,6 +34,7 @@ const REFUSALS = {
 };
 
 const failed = (message: string) => new QuotaRouteError(502, 'RESET_FAILED', message);
+const unconfirmed = (what: string) => new QuotaRouteError(502, 'RESET_UNCONFIRMED', `${what} Refresh usage to see whether the reset was used.`);
 
 const headersFor = ({ accessToken, accountId }: ClaimCredential) => {
   const headers: ClaimHeaders = {
@@ -70,16 +71,23 @@ export const claimCodexLimitReset = async (account: string) => {
   if (codexAccountMarkerOf(signIn) !== account) {
     throw new QuotaRouteError(409, 'RESET_REFUSED', 'The Codex sign-in changed since usage was read. Refresh usage and try again.');
   }
-  const response = await fetchWithOutboundProxy(CONSUME_URL, {
-    method: 'POST',
-    redirect: 'error',
-    headers: headersFor(signIn),
-    body: JSON.stringify({ redeem_request_id: randomUUID() }),
-    signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS)
-  });
+  let response;
+  try {
+    response = await fetchWithOutboundProxy(CONSUME_URL, {
+      method: 'POST',
+      redirect: 'error',
+      headers: headersFor(signIn),
+      body: JSON.stringify({ redeem_request_id: randomUUID() }),
+      signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS)
+    });
+  } catch (error) {
+    console.error('The Codex limit reset request got no answer:', error);
+    throw unconfirmed('OpenAI did not answer.');
+  }
+  if (response.status >= 500) throw unconfirmed(`OpenAI answered ${response.status}.`);
   if (!response.ok) throw failed(`Using the reset: API error ${response.status}`);
 
   const claim = claimSchema.safeParse(await response.json().catch(() => null));
-  if (!claim.success) throw failed('Unexpected answer from OpenAI. Refresh usage to see whether the reset was used.');
+  if (!claim.success) throw unconfirmed('Unexpected answer from OpenAI.');
   if (claim.data.code !== 'reset') throw new QuotaRouteError(409, 'RESET_REFUSED', REFUSALS[claim.data.code]);
 };

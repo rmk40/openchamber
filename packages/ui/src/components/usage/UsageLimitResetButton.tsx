@@ -1,6 +1,6 @@
 import React from 'react';
 import type { QuotaProviderId, UsageLimitReset } from '@/types';
-import { spendLimitReset } from '@/lib/quota/fetchQuota';
+import { QuotaActionError, spendLimitReset } from '@/lib/quota/fetchQuota';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { useQuotaStore } from '@/stores/useQuotaStore';
 import { useI18n } from '@/lib/i18n';
@@ -34,16 +34,18 @@ export const useLimitResetButton = (
     spending.current = true;
     setConfirming(false);
     setPending(true);
-    let spent = false;
+    let maybeSpent = true;
     try {
       await spendLimitReset(provider.providerId, reset, account);
-      spent = true;
       toast.success(t('chat.workStatus.usage.limitReset.used'));
     } catch (error) {
-      toast.error(t('chat.workStatus.usage.limitReset.useFailed'), { description: error instanceof Error ? error.message : '' });
+      const description = error instanceof Error ? error.message : '';
+      maybeSpent = !(error instanceof QuotaActionError) || error.code === 'RESET_UNCONFIRMED' || (error.code === undefined && error.status >= 500);
+      if (maybeSpent) toast.warning(t('chat.workStatus.usage.limitReset.unconfirmed'), { description });
+      else toast.error(t('chat.workStatus.usage.limitReset.useFailed'), { description });
     }
     try {
-      await fetchProviderQuota(provider.providerId, spent);
+      await fetchProviderQuota(provider.providerId, maybeSpent);
     } finally {
       spending.current = false;
       setPending(false);

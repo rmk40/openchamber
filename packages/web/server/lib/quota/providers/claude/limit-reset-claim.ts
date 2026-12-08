@@ -14,9 +14,13 @@ import { CLAUDE_CODE_USER_AGENT, CLAUDE_USAGE_URL, claudeGrantToSpendOf, claudeU
 const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
 const READ_TIMEOUT_MS = 10_000;
 const CLAIM_TIMEOUT_MS = 25_000;
+const UNSETTLED_CLAIM_MS = 10 * 60_000;
 const SESSION_EXPIRED_ERROR = 'Claude session expired. Open Claude Code to sign in again.';
 
-const profileSchema = z.object({ organization: z.object({ uuid: z.uuid() }) });
+const profileSchema = z.object({
+  organization: z.object({ uuid: z.uuid() }),
+  account: z.object({ uuid: z.string() }).optional().catch(undefined),
+});
 const claimSchema = z.object({
   result: z.enum(['reset', 'already_used', 'not_limited', 'cooldown', 'ineligible', 'unavailable']),
   reason: z.string().nullish().catch(null),
@@ -30,6 +34,13 @@ const REFUSALS = {
 
 const refused = (message: string) => new QuotaRouteError(409, 'RESET_REFUSED', message);
 const failed = (message: string) => new QuotaRouteError(502, 'RESET_FAILED', message);
+const unconfirmed = (detail: string) => new QuotaRouteError(502, 'RESET_UNCONFIRMED', `Anthropic could not confirm the reset${detail}. Refresh usage to see whether it was used.`);
+
+const unsettledClaims = new Map<string, { requestId: string; until: number }>();
+
+export const resetClaudeLimitResetClaims = () => {
+  unsettledClaims.clear();
+};
 
 const request = (url: string, credential: ClaudeCredential, timeoutMs: number, body?: string) => fetchWithOutboundProxy(url, {
   method: body === undefined ? 'GET' : 'POST',
@@ -71,18 +82,36 @@ export const claimClaudeLimitReset = async (target: { kind: UsageLimitReset['kin
   const profile = profileSchema.safeParse(await answered(await request(PROFILE_URL, credential, READ_TIMEOUT_MS), 'Reading the account'));
   if (!profile.success) throw failed('Unexpected account answer from Anthropic');
 
-  const claimUrl = `https://api.anthropic.com/api/organizations/${profile.data.organization.uuid}/reset_rate_limits`;
-  const body = JSON.stringify({ program: 'cedar_ember', grant_id: grantId, request_id: randomUUID() });
-  let claim;
+  const organization = profile.data.organization.uuid;
+  const claimKey = [profile.data.account?.uuid ?? '', organization, grantId].join('\0');
+  const held = unsettledClaims.get(claimKey);
+  const repeated = held !== undefined && held.until > Date.now();
+  const requestId = repeated ? held.requestId : randomUUID();
+  const claimUrl = `https://api.anthropic.com/api/organizations/${organization}/reset_rate_limits`;
+  const body = JSON.stringify({ program: 'cedar_ember', grant_id: grantId, request_id: requestId });
+  let response = null;
   try {
-    claim = claimSchema.safeParse(await answered(await request(claimUrl, credential, CLAIM_TIMEOUT_MS, body), 'Using the reset'));
+    response = await request(claimUrl, credential, CLAIM_TIMEOUT_MS, body);
+  } catch (error) {
+    console.error('The Claude limit reset claim got no answer:', error);
   } finally {
     forgetClaudeUsage();
   }
-  if (!claim.success) throw failed('Unexpected answer from Anthropic. Refresh usage to see whether the reset was used.');
-  if (claim.data.result === 'reset') return;
-  if (claim.data.result === 'ineligible' || claim.data.result === 'unavailable') {
-    throw refused(claim.data.reason ? `Anthropic refused the reset (${claim.data.reason}).` : 'Anthropic refused the reset.');
+  if (repeated && response?.status === 429) throw unconfirmed(' (rate limited)');
+  if (response && [401, 403, 429].includes(response.status)) await answered(response, 'Using the reset');
+
+  const claim = response?.ok ? claimSchema.safeParse(await response.json().catch(() => null)) : null;
+  if (!claim?.success || claim.data.result === 'unavailable') {
+    unsettledClaims.set(claimKey, { requestId, until: repeated ? held.until : Date.now() + UNSETTLED_CLAIM_MS });
+    const said = claim?.success ? claim.data.reason : response === null ? 'no answer' : response.ok ? null : `API error ${response.status}`;
+    throw unconfirmed(said ? ` (${said})` : '');
   }
-  throw refused(REFUSALS[claim.data.result]);
+
+  const result = claim.data.result;
+  const reason = claim.data.reason;
+  if (!repeated || result !== 'cooldown') unsettledClaims.delete(claimKey);
+  if (result === 'reset' || (result === 'already_used' && repeated)) return;
+  if (repeated) throw unconfirmed(` (${reason ?? result})`);
+  if (result === 'ineligible') throw refused(`Anthropic refused the reset${reason ? ` (${reason})` : ''}.`);
+  throw refused(REFUSALS[result]);
 };

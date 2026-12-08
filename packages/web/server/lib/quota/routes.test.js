@@ -10,6 +10,7 @@ import { configureOpenCodeCredentials } from '../opencode/auth.js';
 import { attachExtensionQuotaProvider, detachExtensionQuotaProvider } from './extension-registry.js';
 import { configureClaudeCredentialEnvironment } from './providers/claude/auth.js';
 import { fetchQuota as readClaudeUsage, resetClaudeQuotaCache } from './providers/claude/index.js';
+import { resetClaudeLimitResetClaims } from './providers/claude/limit-reset-claim.js';
 import { fetchQuota as readCodexUsage } from './providers/codex.js';
 import { QuotaRouteError } from './route-error.js';
 import { registerQuotaRoutes } from './routes.js';
@@ -155,6 +156,7 @@ describe('limit reset use route', () => {
 
   beforeEach(() => {
     resetClaudeQuotaCache();
+    resetClaudeLimitResetClaims();
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-reset-home-'));
     fs.mkdirSync(path.join(home, 'claude'));
     fs.writeFileSync(path.join(home, 'claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'claude-token' } }));
@@ -163,7 +165,7 @@ describe('limit reset use route', () => {
     configureClaudeCredentialEnvironment(() => ({ CLAUDE_CONFIG_DIR: path.join(home, 'claude') }));
     configureOpenCodeCredentials({ list: async () => [
       { id: 'test-claude', integrationID: 'claude-agent', label: 'default', active: true, value: { type: 'oauth', methodID: 'test', access: '', refresh: '', expires: 0 } },
-      { id: 'test-openai', integrationID: 'openai', label: 'default', active: true, value: { type: 'oauth', methodID: 'test', access: 'codex-token', refresh: 'r', expires: 0, metadata: { accountId: 'acct_1' } } },
+      { id: 'test-openai', integrationID: 'openai', label: 'default', active: true, value: { type: 'oauth', methodID: 'test', access: 'codex-token', refresh: 'r', expires: 0, metadata: { accountID: 'acct_1' } } },
     ] });
   });
 
@@ -253,7 +255,9 @@ describe('limit reset use route', () => {
 
   it.each([
     [{ result: 'not_limited' }, 'Anthropic allows this reset only after a limit is reached.'],
-    [{ result: 'unavailable', reason: 'cooldown' }, 'Anthropic refused the reset (cooldown).'],
+    [{ result: 'ineligible', reason: 'unknown_grant', reset: false, resets_left: null, cleared: [] }, 'Anthropic refused the reset (unknown_grant).'],
+    [{ result: 'ineligible' }, 'Anthropic refused the reset.'],
+    [{ result: 'already_used' }, 'Anthropic says this reset was already used.'],
   ])('reports the refusal Anthropic answers with: %j', async (answer, error) => {
     const account = await claudeAccountShown();
     upstreamAnswering({ body: usage([grant({})], 'full_nov_2026') }, { body: { organization: { uuid: ORGANIZATION } } }, { body: answer });
@@ -262,6 +266,80 @@ describe('limit reset use route', () => {
 
     expect(response.status).toBe(409);
     expect(response.body.error).toBe(error);
+  });
+
+  const CLAUDE_READS = [{ body: usage([grant({})], 'full_nov_2026') }, { body: { organization: { uuid: ORGANIZATION } } }];
+
+  it.each([
+    [{ body: { result: 'unavailable', reason: 'reset_unconfirmed' } }, 'Anthropic could not confirm the reset (reset_unconfirmed). Refresh usage to see whether it was used.'],
+    [{ body: { result: 'unavailable' } }, 'Anthropic could not confirm the reset. Refresh usage to see whether it was used.'],
+    [{ body: { result: 'a result this client does not know' } }, 'Anthropic could not confirm the reset. Refresh usage to see whether it was used.'],
+    [{ status: 500, body: {} }, 'Anthropic could not confirm the reset (API error 500). Refresh usage to see whether it was used.'],
+    [undefined, 'Anthropic could not confirm the reset (no answer). Refresh usage to see whether it was used.'],
+  ])('says a Claude reset may have been used when the claim ends without a verdict: %j', async (answer, error) => {
+    const account = await claudeAccountShown();
+    upstreamAnswering(...CLAUDE_READS, ...(answer ? [answer] : []));
+
+    const response = await use('claude', { kind: 'weekly', account });
+
+    expect(response.status).toBe(502);
+    expect(response.body).toEqual({ code: 'RESET_UNCONFIRMED', error });
+  });
+
+  it('asks again with the same request id after a claim without a verdict, and takes "already used" as that first claim', async () => {
+    const account = await claudeAccountShown();
+    const first = upstreamAnswering(...CLAUDE_READS, { body: { result: 'unavailable', reason: 'reset_unconfirmed' } });
+    expect((await use('claude', { kind: 'weekly', account })).status).toBe(502);
+    const second = upstreamAnswering(...CLAUDE_READS, { body: { result: 'already_used', resets_left: 0 } });
+
+    const response = await use('claude', { kind: 'weekly', account });
+
+    expect(response.status).toBe(200);
+    expect(second[2].body.request_id).toBe(first[2].body.request_id);
+
+    const third = upstreamAnswering(...CLAUDE_READS, { body: { result: 'reset' } });
+    await use('claude', { kind: 'weekly', account });
+    expect(third[2].body.request_id).not.toBe(first[2].body.request_id);
+  });
+
+  it('does not read a refusal of the repeat as a verdict on the first claim, and keeps asking about it through a cooldown', async () => {
+    const account = await claudeAccountShown();
+    const first = upstreamAnswering(...CLAUDE_READS, { status: 500, body: {} });
+    await use('claude', { kind: 'weekly', account });
+    upstreamAnswering(...CLAUDE_READS, { body: { result: 'cooldown' } });
+
+    const response = await use('claude', { kind: 'weekly', account });
+
+    expect(response.body).toEqual({ code: 'RESET_UNCONFIRMED', error: 'Anthropic could not confirm the reset (cooldown). Refresh usage to see whether it was used.' });
+
+    const third = upstreamAnswering(...CLAUDE_READS, { body: { result: 'ineligible', reason: 'no_grant' } });
+    const refusedRepeat = await use('claude', { kind: 'weekly', account });
+
+    expect(third[2].body.request_id).toBe(first[2].body.request_id);
+    expect(refusedRepeat.body).toEqual({ code: 'RESET_UNCONFIRMED', error: 'Anthropic could not confirm the reset (no_grant). Refresh usage to see whether it was used.' });
+  });
+
+  it('keeps an unsettled claim through a claim on another grant, a refreshed token and a rate limit', async () => {
+    const grants = [grant({}), grant({ id: 'fable_launch', clears: ['seven_day_overage_included'] })];
+    const reads = [{ body: usage(grants, 'full_nov_2026') }, { body: { organization: { uuid: ORGANIZATION } } }];
+    const account = await claudeAccountShown();
+    const first = upstreamAnswering(...reads, { body: { result: 'unavailable' } });
+    await use('claude', { kind: 'weekly', account });
+    upstreamAnswering(...reads, { body: { result: 'reset' } });
+    expect((await use('claude', { kind: 'model', model: 'Fable', account })).status).toBe(200);
+
+    fs.writeFileSync(path.join(home, 'claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'claude-token-after-a-refresh' } }));
+    const refreshed = await claudeAccountShown();
+    const limited = upstreamAnswering(...reads, { status: 429, body: {} });
+    const response = await use('claude', { kind: 'weekly', account: refreshed });
+
+    expect(refreshed).not.toBe(account);
+    expect(limited[2].body.request_id).toBe(first[2].body.request_id);
+    expect(response.body).toEqual({ code: 'RESET_UNCONFIRMED', error: 'Anthropic could not confirm the reset (rate limited). Refresh usage to see whether it was used.' });
+
+    const again = upstreamAnswering(...reads, { body: { result: 'already_used' } });
+    expect((await use('claude', { kind: 'weekly', account: refreshed })).status).toBe(200);
+    expect(again[2].body.request_id).toBe(first[2].body.request_id);
   });
 
   it('spends a banked Codex reset with the sign-in that reads usage', async () => {
@@ -276,6 +354,7 @@ describe('limit reset use route', () => {
       'POST https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume',
     ]);
     expect(asked[1].headers.Authorization).toBe('Bearer codex-token');
+    expect(asked[1].headers['ChatGPT-Account-Id']).toBe('acct_1');
     expect(asked[1].body).toEqual({ redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   });
 
@@ -298,6 +377,7 @@ describe('limit reset use route', () => {
 
     expect(response.status).toBe(200);
     expect(asked.map(({ method, headers }) => `${method} ${headers.Authorization}`)).toEqual(['GET Bearer codex-token', 'GET Bearer cli-token', 'POST Bearer cli-token']);
+    expect(asked[2].headers['ChatGPT-Account-Id']).toBe('acct_cli');
   });
 
   it('refuses a Codex reset when usage is now read with another sign-in than the shown resets were', async () => {
@@ -310,6 +390,20 @@ describe('limit reset use route', () => {
     expect(response.status).toBe(409);
     expect(response.body.error).toBe('The Codex sign-in changed since usage was read. Refresh usage and try again.');
     expect(asked.map(({ method }) => method)).toEqual(['GET', 'GET']);
+  });
+
+  it.each([
+    [[{ body: { code: 'a code this client does not know' } }], 'Unexpected answer from OpenAI. Refresh usage to see whether the reset was used.'],
+    [[], 'OpenAI did not answer. Refresh usage to see whether the reset was used.'],
+    [[{ status: 504, body: {} }], 'OpenAI answered 504. Refresh usage to see whether the reset was used.'],
+  ])('says a Codex reset may have been used when the spend ends without a verdict: %j', async (answers, error) => {
+    const account = await codexAccountShown(CODEX_USAGE);
+    upstreamAnswering(CODEX_USAGE, ...answers);
+
+    const response = await use('codex', { kind: 'general', account });
+
+    expect(response.status).toBe(502);
+    expect(response.body).toEqual({ code: 'RESET_UNCONFIRMED', error });
   });
 
   it('does not fall back to another sign-in when OpenAI refuses the spend itself', async () => {

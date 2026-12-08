@@ -122,6 +122,18 @@ export const fetchQuota = async (
   }
 };
 
+export class QuotaActionError extends Error {
+  declare status: number;
+  declare code: string | undefined;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'QuotaActionError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 type QuotaActionBody =
   | { recordId: number; resetType: QuotaGiftResetType; grantType: string | undefined }
   | (Pick<UsageLimitReset, 'kind' | 'model'> & { account: string });
@@ -151,11 +163,11 @@ const postQuotaAction = async (
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    const payload = await response.json();
     if (!response.ok) {
-      const failure = z.object({ error: z.string() }).safeParse(payload);
-      throw new Error(failure.success ? failure.data.error : `${errors.failed} (${response.status})`);
+      const failure = z.object({ error: z.string(), code: z.string().optional() }).safeParse(await response.json().catch(() => null));
+      throw new QuotaActionError(failure.success ? failure.data.error : `${errors.failed} (${response.status})`, response.status, failure.data?.code);
     }
+    await response.json();
   };
   try {
     await Promise.race([readResult(), aborted]);

@@ -3602,6 +3602,7 @@ export const dict = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Sıfırlamayı kullan',
   'chat.workStatus.usage.limitReset.used': 'Limit sıfırlama kullanıldı',
   'chat.workStatus.usage.limitReset.useFailed': 'Limit sıfırlama kullanılamadı',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Limit sıfırlama doğrulanamadı',
   'chat.workStatus.section.telemetry': 'Tur istatistikleri',
   'chat.workStatus.telemetry.previousTurn': 'Önceki tur',
   'chat.workStatus.telemetry.previousTurnRate': 'Önceki tur · {rate}',

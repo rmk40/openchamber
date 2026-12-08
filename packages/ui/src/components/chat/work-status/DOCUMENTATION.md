@@ -985,10 +985,14 @@ before the count (`components/usage/UsageLimitResetButton.tsx`). It asks first,
 in a dialog with a sentence that says what this kind of reset restores and that
 it cannot be undone; only the dialog's action sends the request, and a second
 press while one is running does nothing. The button spins until the request and
-the read after it have settled, and a toast says whether the reset was used or
-what the provider answered. After a spend the provider's usage is read afresh
-and replaces what was shown even when that read fails, so a spent reset and its
-button never stay on screen. The dialog is a sibling of the row, outside the
+the read after it have settled, and a toast says one of three things: the reset
+was used; it was not, with what the provider answered; or it could not be
+confirmed (the server's `RESET_UNCONFIRMED`, a 5xx that carries no code, or no
+answer from the server at all), under a title that does not claim the reset was
+kept. A 4xx without a code was answered in front of the route, an expired UI
+session for one, and reads as not used. After a spend, confirmed or not, the
+provider's usage is read afresh and replaces what was shown even when the
+provider fails that read, so a spent reset and its button never stay on screen. The dialog is a sibling of the row, outside the
 row's tooltip, and carries `data-work-status-popup`, so a press in it does not
 close the floating card. VS Code draws no button: its webview has no bridge for the
 route.

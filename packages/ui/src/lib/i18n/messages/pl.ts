@@ -3807,6 +3807,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Użyj resetu',
   'chat.workStatus.usage.limitReset.used': 'Reset limitu użyty',
   'chat.workStatus.usage.limitReset.useFailed': 'Nie udało się użyć resetu limitu',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Nie udało się potwierdzić resetu limitu',
   'chat.workStatus.section.telemetry': 'Statystyki tury',
   'chat.workStatus.telemetry.previousTurn': 'Poprzednia tura',
   'chat.workStatus.telemetry.previousTurnRate': 'Poprzednia tura · {rate}',

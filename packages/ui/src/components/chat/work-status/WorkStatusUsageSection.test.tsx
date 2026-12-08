@@ -228,6 +228,10 @@ test('provider folds are independent, remembered, and leave the active headline 
 test('a refresh lists the limit resets a provider holds, an unreadable list costs only itself, and a reset is spent only after confirming', async () => {
   const { dom, root, container, close } = mountUsage();
   const WorkStatusUsageSection = await loadUsageSection();
+  const { toast } = await import('@/components/ui');
+  const warned = spyOn(toast, 'warning').mockImplementation(() => 'toast');
+  const failed = spyOn(toast, 'error').mockImplementation(() => 'toast');
+  const succeeded = spyOn(toast, 'success').mockImplementation(() => 'toast');
   const previousUI = useUIStore.getState();
   const previousQuota = useQuotaStore.getState();
   const window5h = {
@@ -248,15 +252,22 @@ test('a refresh lists the limit resets a provider holds, an unreadable list cost
     ] } },
   };
   const spent: Array<{ path: string; body: string }> = [];
+  const unconfirmed = { code: 'RESET_UNCONFIRMED', error: 'Anthropic could not confirm the reset. Refresh usage to see whether it was used.' };
+  let claudeReads = 0;
   const network = spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const path = new URL(input instanceof Request ? input.url : input.toString(), dom.location.href).pathname;
     if (init?.method === 'POST') {
       spent.push({ path, body: `${init.body}` });
+      if (spent.length === 1) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      if (spent.length === 2) return Response.json(unconfirmed, { status: 502 });
       served.claude = { ...served.claude, usage: { ...served.claude.usage, limitResets: served.claude.usage.limitResets.filter(({ kind }) => kind !== 'weekly') } };
       return Response.json({ success: true });
     }
     if (path === '/api/quota/providers') return Response.json({ providers: ['claude', 'codex'] });
-    if (path === '/api/quota/claude') return Response.json(served.claude);
+    if (path === '/api/quota/claude') {
+      claudeReads += 1;
+      return Response.json(served.claude);
+    }
     if (path === '/api/quota/codex') return Response.json(served.codex);
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -301,15 +312,39 @@ test('a refresh lists the limit resets a provider holds, an unreadable list cost
     await choose('Cancel');
     expect(spent).toEqual([]);
 
+    const pressAndSettle = async () => {
+      const readsBefore = claudeReads;
+      await act(async () => spendButtons()[0]?.click());
+      await choose('Use reset');
+      for (let turn = 0; turn < 50 && claudeReads === readsBefore; turn += 1) await act(async () => { await Promise.resolve(); });
+      for (let turn = 0; turn < 50 && spendButtons()[0]?.disabled; turn += 1) await act(async () => { await Promise.resolve(); });
+      return claudeReads - readsBefore;
+    };
+
+    // Answered in front of the route (an expired UI session): the reset was never asked for.
+    expect(await pressAndSettle()).toBe(1);
+    expect(failed.mock.calls).toEqual([["Couldn't use the limit reset", { description: 'Unauthorized' }]]);
+    expect(warned.mock.calls).toEqual([]);
+
+    // The provider left the claim without a verdict: the toast must not say the reset was not used.
+    expect(await pressAndSettle()).toBe(1);
+    expect(warned.mock.calls).toEqual([["Couldn't confirm the limit reset", { description: unconfirmed.error }]]);
+    expect(failed.mock.calls.length).toBe(1);
+
     await act(async () => spendButtons()[0]?.click());
     await choose('Use reset');
     for (let turn = 0; turn < 50 && rowsOf('Claude').length > 2; turn += 1) await act(async () => { await Promise.resolve(); });
-    expect(spent).toEqual([{ path: '/api/quota/claude/limit-reset/use', body: '{"kind":"weekly","account":"the-account-usage-was-read-with"}' }]);
+    const spend = { path: '/api/quota/claude/limit-reset/use', body: '{"kind":"weekly","account":"the-account-usage-was-read-with"}' };
+    expect(spent).toEqual([spend, spend, spend]);
+    expect(succeeded.mock.calls).toEqual([['Limit reset used']]);
     expect(rowsOf('Claude')).toEqual(['5-Hour42%', 'Fable resets availableuntil Mar 92']);
     expect(spendButtons().length).toBe(0);
   } finally {
     await close();
     network.mockRestore();
+    warned.mockRestore();
+    failed.mockRestore();
+    succeeded.mockRestore();
     useUIStore.setState(previousUI);
     useQuotaStore.setState(previousQuota);
   }

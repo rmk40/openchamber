@@ -3793,6 +3793,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Використати скидання',
   'chat.workStatus.usage.limitReset.used': 'Скидання ліміту використано',
   'chat.workStatus.usage.limitReset.useFailed': 'Не вдалося використати скидання ліміту',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Не вдалося підтвердити скидання ліміту',
   'chat.workStatus.section.telemetry': 'Статистика ходу',
   'chat.workStatus.telemetry.previousTurn': 'Попередній хід',
   'chat.workStatus.telemetry.previousTurnRate': 'Попередній хід · {rate}',

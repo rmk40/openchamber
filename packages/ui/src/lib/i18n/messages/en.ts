@@ -3802,6 +3802,7 @@ export const dict = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Use reset',
   'chat.workStatus.usage.limitReset.used': 'Limit reset used',
   'chat.workStatus.usage.limitReset.useFailed': "Couldn't use the limit reset",
+  'chat.workStatus.usage.limitReset.unconfirmed': "Couldn't confirm the limit reset",
   'chat.workStatus.section.telemetry': 'Turn stats',
   'chat.workStatus.telemetry.previousTurn': 'Previous turn',
   'chat.workStatus.telemetry.previousTurnRate': 'Previous turn · {rate}',

@@ -3801,6 +3801,7 @@ export const dict = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Utiliser la réinitialisation',
   'chat.workStatus.usage.limitReset.used': 'Réinitialisation de limite utilisée',
   'chat.workStatus.usage.limitReset.useFailed': "Impossible d'utiliser la réinitialisation de limite",
+  'chat.workStatus.usage.limitReset.unconfirmed': "Impossible de confirmer la réinitialisation de limite",
   'chat.workStatus.section.telemetry': 'Stats du tour',
   'chat.workStatus.telemetry.previousTurn': 'Tour précédent',
   'chat.workStatus.telemetry.previousTurnRate': 'Tour précédent · {rate}',

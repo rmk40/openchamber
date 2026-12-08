@@ -3802,6 +3802,7 @@ export const dict = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Reset gebruiken',
   'chat.workStatus.usage.limitReset.used': 'Limietreset gebruikt',
   'chat.workStatus.usage.limitReset.useFailed': 'Limietreset gebruiken is mislukt',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Limietreset bevestigen is mislukt',
   'chat.workStatus.section.telemetry': 'Beurtstatistieken',
   'chat.workStatus.telemetry.previousTurn': 'Vorige beurt',
   'chat.workStatus.telemetry.previousTurnRate': 'Vorige beurt · {rate}',

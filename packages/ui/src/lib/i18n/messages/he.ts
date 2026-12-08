@@ -3683,6 +3683,7 @@ export const dict = {
   'chat.workStatus.usage.limitReset.confirm.action': 'שימוש באיפוס',
   'chat.workStatus.usage.limitReset.used': 'נעשה שימוש באיפוס מגבלה',
   'chat.workStatus.usage.limitReset.useFailed': 'לא ניתן היה להשתמש באיפוס המגבלה',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'לא ניתן היה לאמת את איפוס המגבלה',
   'chat.workStatus.section.telemetry': 'נתוני התור',
   'chat.workStatus.telemetry.previousTurn': 'התור הקודם',
   'chat.workStatus.telemetry.previousTurnRate': 'התור הקודם · {rate}',

@@ -3793,6 +3793,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Usar redefinição',
   'chat.workStatus.usage.limitReset.used': 'Redefinição de limite usada',
   'chat.workStatus.usage.limitReset.useFailed': 'Não foi possível usar a redefinição de limite',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Não foi possível confirmar a redefinição de limite',
   'chat.workStatus.section.telemetry': 'Estatísticas do turno',
   'chat.workStatus.telemetry.previousTurn': 'Turno anterior',
   'chat.workStatus.telemetry.previousTurnRate': 'Turno anterior · {rate}',

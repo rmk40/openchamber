@@ -3802,6 +3802,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': 'リセットを使う',
   'chat.workStatus.usage.limitReset.used': '制限リセットを使いました',
   'chat.workStatus.usage.limitReset.useFailed': '制限リセットを使えませんでした',
+  'chat.workStatus.usage.limitReset.unconfirmed': '制限リセットを確認できませんでした',
   'chat.workStatus.section.telemetry': 'ターンの統計',
   'chat.workStatus.telemetry.previousTurn': '前のターン',
   'chat.workStatus.telemetry.previousTurnRate': '前のターン · {rate}',

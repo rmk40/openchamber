@@ -3802,6 +3802,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': '초기화 사용',
   'chat.workStatus.usage.limitReset.used': '한도 초기화를 사용했습니다',
   'chat.workStatus.usage.limitReset.useFailed': '한도 초기화를 사용하지 못했습니다',
+  'chat.workStatus.usage.limitReset.unconfirmed': '한도 초기화를 확인하지 못했습니다',
   'chat.workStatus.section.telemetry': '턴 통계',
   'chat.workStatus.telemetry.previousTurn': '이전 턴',
   'chat.workStatus.telemetry.previousTurnRate': '이전 턴 · {rate}',

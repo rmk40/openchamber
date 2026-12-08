@@ -216,7 +216,7 @@ export function registerQuotaRoutes(app: Application, { getQuotaProviders }: Quo
       if (error instanceof QuotaRouteError) return res.status(error.status).json({ code: error.code, error: error.message });
       const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
       console.error('Failed to use a limit reset:', error);
-      res.status(502).json({ code: 'RESET_FAILED', error: timedOut ? 'Request timed out. Refresh usage to see whether the reset was used.' : 'Failed to use the limit reset' });
+      res.status(502).json({ code: 'RESET_FAILED', error: timedOut ? 'The request timed out before the reset was asked for. No reset was used.' : 'Failed to use the limit reset' });
     } finally {
       limitResetClaimsInFlight.delete(providerId);
     }

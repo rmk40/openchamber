@@ -3684,6 +3684,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': 'استخدام إعادة التعيين',
   'chat.workStatus.usage.limitReset.used': 'تم استخدام إعادة تعيين الحد',
   'chat.workStatus.usage.limitReset.useFailed': 'تعذّر استخدام إعادة تعيين الحد',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'تعذّر تأكيد إعادة تعيين الحد',
   'chat.workStatus.section.telemetry': 'إحصاءات الدور',
   'chat.workStatus.telemetry.previousTurn': 'الدور السابق',
   'chat.workStatus.telemetry.previousTurnRate': 'الدور السابق · {rate}',

@@ -3802,6 +3802,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.usage.limitReset.confirm.action': '使用重設',
   'chat.workStatus.usage.limitReset.used': '已使用額度重設',
   'chat.workStatus.usage.limitReset.useFailed': '無法使用額度重設',
+  'chat.workStatus.usage.limitReset.unconfirmed': '無法確認額度重設',
   'chat.workStatus.section.telemetry': '輪次統計',
   'chat.workStatus.telemetry.previousTurn': '上一輪',
   'chat.workStatus.telemetry.previousTurnRate': '上一輪 · {rate}',

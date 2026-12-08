@@ -3800,6 +3800,7 @@ export const dict = {
   'chat.workStatus.usage.limitReset.confirm.action': 'Reset verwenden',
   'chat.workStatus.usage.limitReset.used': 'Limit-Reset verwendet',
   'chat.workStatus.usage.limitReset.useFailed': 'Limit-Reset konnte nicht verwendet werden',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Limit-Reset konnte nicht bestätigt werden',
   'chat.workStatus.section.telemetry': 'Turn-Statistiken',
   'chat.workStatus.telemetry.previousTurn': 'Vorheriger Turn',
   'chat.workStatus.telemetry.previousTurnRate': 'Vorheriger Turn · {rate}',
