@@ -1268,6 +1268,7 @@ export const settingsDict = {
   'settings.openchamber.spaces.idleStop.resetAria': 'إعادة التعيين إلى 4 ساعات',
   'settings.openchamber.spaces.idleStop.loadFailed': 'تعذّر تحميل هذا الإعداد.',
   'settings.openchamber.tools.title': 'أدوات OpenChamber',
+  'settings.openchamber.tools.restartHint': 'أعِد تشغيل خادم OpenChamber بعد تفعيل الأدوات أو تعطيلها.',
   'settings.openchamber.tools.field.agentControlTool': 'أداة التحكم بالوكيل',
   'settings.openchamber.tools.field.agentControlToolAria': 'تفعيل أداة التحكم بالوكيل',
   "settings.openchamber.tools.field.agentControlToolSummary": "إنشاء الجلسات وأشجار العمل وتوجيهها، دون حذفها أبدًا.",
@@ -1280,7 +1281,7 @@ export const settingsDict = {
   'settings.openchamber.tools.browserProvider.label': 'موفر المتصفح',
   'settings.openchamber.tools.browserProvider.aria': 'اختر من يستجيب لإجراءات المتصفح التي ينفذها الوكيل',
   'settings.openchamber.tools.browserProvider.info': 'OpenChamber Web هو لوحة المتصفح في تطبيق سطح المكتب. إضافة المتصفح تعمل على الخادم، فيمكن للوكلاء التصفح دون فتح تطبيق سطح المكتب.',
-  'settings.openchamber.tools.browserProvider.option.builtin': 'OpenChamber Web (ÙØ¯ÙØ¬)',
+  'settings.openchamber.tools.browserProvider.option.builtin': 'OpenChamber Web',
   'settings.openchamber.tools.agentBrowserLogins.label': "تستخدم علامات تبويب الوكيل تسجيلات دخولي",
   'settings.openchamber.tools.agentBrowserLogins.info': "إيقاف: تستخدم علامات التبويب التي يفتحها الوكيل ملفًا شخصيًا خاصًا بها، ويبقى ما تسجّل الدخول إليه هناك للوكيل. تشغيل: تستخدم ملفك الشخصي في اللوحة، فيتصرف الوكيل باسمك في كل موقع سجّلت الدخول إليه.",
   'settings.openchamber.tools.browserProvider.toast.reset': 'لم يعد بإمكان {name} توفير المتصفح. سيستخدم الوكلاء OpenChamber Web مجددًا.',
