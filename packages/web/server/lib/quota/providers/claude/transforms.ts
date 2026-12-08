@@ -1,7 +1,8 @@
 
 import { z } from 'zod';
 import { asNonEmptyString, toNumber, toTimestamp, toUsageWindow, formatMoney } from '../../utils/index.js';
-import type { ProviderUsage, UsageWindow } from '../../utils/contracts.js';
+import type { ProviderUsage, UsageLimitReset, UsageWindow } from '../../utils/contracts.js';
+import { claudeLimitResetsOf } from './limit-resets.js';
 
 interface ClaudeUsageFields {
   amount_minor?: unknown;
@@ -21,11 +22,13 @@ interface ClaudeUsageFields {
   used?: unknown;
   limit?: unknown;
   limits?: unknown;
+  cedar_ember?: unknown;
 }
 
 export interface ClaudeUsage {
   windows: Record<string, UsageWindow>;
   models: Record<string, ProviderUsage>;
+  limitResets: UsageLimitReset[];
 }
 
 interface WindowInput {
@@ -139,5 +142,5 @@ export const toClaudeUsage = z.unknown().transform((rawPayload): ClaudeUsage => 
 
   applyExtraUsage(payload, windows);
 
-  return { windows, models };
+  return { windows, models, limitResets: claudeLimitResetsOf(payload, Date.now()) };
 }).parse;

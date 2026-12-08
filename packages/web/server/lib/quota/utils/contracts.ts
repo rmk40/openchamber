@@ -40,9 +40,19 @@ export interface UsageWindow<Percent = number | null | undefined, Seconds = numb
   credits?: UsageWindowCredits;
 }
 
+export interface UsageLimitReset {
+  kind: 'session' | 'weekly' | 'model' | 'general';
+  model?: string;
+  count: number;
+  expiresAt: number | null;
+  spendable?: boolean;
+}
+
 export interface ProviderUsage {
   windows: Record<string, UsageWindow>;
   models?: Record<string, ProviderUsage> | undefined;
+  limitResets?: UsageLimitReset[] | undefined;
+  limitResetAccount?: string | undefined;
 }
 
 export interface QuotaResult<ProviderId extends string | null = string, ProviderName extends string | null = string, Usage = ProviderUsage> {

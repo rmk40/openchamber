@@ -2,7 +2,7 @@ import React from 'react';
 import { useI18n } from '@/lib/i18n';
 import { formatWindowLabel } from '@/lib/quota';
 import { useQuotaProviders, useQuotaStore } from '@/stores/useQuotaStore';
-import type { QuotaProviderId, UsageWindow } from '@/types';
+import type { QuotaProviderId, UsageLimitReset, UsageWindow } from '@/types';
 import { selectVisibleModelEntries } from './usageModelSelection';
 
 export type UsageLimitRow = {
@@ -19,6 +19,8 @@ export type UsageProviderGroup = {
   accountLabel?: string | null;
   providers: string[];
   rows: UsageLimitRow[];
+  limitResets: UsageLimitReset[];
+  limitResetAccount?: string | undefined;
   /** Provider-level message: a fetch error, or "nothing reported". */
   status: string | null;
 };
@@ -80,7 +82,7 @@ export const useUsageProviderGroups = (): UsageProviderGroup[] => {
             : refreshError;
         } else if (!result?.ok && result?.error) {
           status = result.error;
-        } else if (rows.length === 0) {
+        } else if (rows.length === 0 && !result?.usage?.limitResets?.length) {
           status = t('header.services.noRateLimitsReported');
         }
 
@@ -91,6 +93,8 @@ export const useUsageProviderGroups = (): UsageProviderGroup[] => {
           accountLabel: result?.accountLabel,
           providers: providerMeta.providers ?? [],
           rows,
+          limitResets: result?.usage?.limitResets ?? [],
+          limitResetAccount: result?.usage?.limitResetAccount,
           status,
         };
       });

@@ -2,7 +2,7 @@ import { fetchWithOutboundProxy } from '../../outbound-proxy.js';
 import { z } from 'zod';
 import { readOpenCodeCredentials } from '../../opencode/auth.js';
 import type { LegacyAuthFile } from '../../opencode/auth.js';
-import type { UsageWindow } from '../utils/contracts.js';
+import type { ProviderUsage, UsageWindow } from '../utils/contracts.js';
 import {
   buildResult,
   toUsageWindow,
@@ -16,6 +16,8 @@ import {
 import { codexUnauthorizedMessage } from './codex-unauthorized.js';
 import { readCodexCliLogin, signInEmailOf } from './codex-cli.js';
 import { codexCredentialEntry } from './codex-credential.js';
+import { CODEX_RESET_CREDITS_TIMEOUT_MS, CODEX_RESET_CREDITS_URL, codexLimitResetsOf } from './codex-limit-resets.js';
+import { codexAccountMarkerOf } from '../utils/account-marker.js';
 
 interface CodexFields {
   access?: unknown;
@@ -38,6 +40,7 @@ interface CodexFields {
   email?: unknown;
   error?: unknown;
   type?: unknown;
+  rate_limit_reset_credits?: unknown;
 }
 
 const hasFields = (value: unknown): value is CodexFields => value !== null && value !== undefined;
@@ -62,18 +65,25 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 export const isConfigured = (auth: LegacyAuthFile) => Boolean(codexCredentialEntry(auth));
 
-const requestUsage = ({ accessToken, accountId }: UsageCredential) => {
+const request = (url: string, { accessToken, accountId }: UsageCredential, timeoutMs: number) => {
   const headers: UsageHeaders = {
     Authorization: `Bearer ${accessToken}`,
     'Content-Type': 'application/json'
   };
   if (accountId) headers['ChatGPT-Account-Id'] = `${accountId}`;
-  return fetchWithOutboundProxy(USAGE_URL, {
+  return fetchWithOutboundProxy(url, {
     method: 'GET',
     redirect: 'error',
     headers,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    signal: AbortSignal.timeout(timeoutMs)
   });
+};
+
+const requestUsage = (credential: UsageCredential) => request(USAGE_URL, credential, REQUEST_TIMEOUT_MS);
+
+const readResetCredits = async (credential: UsageCredential) => {
+  const response = await request(CODEX_RESET_CREDITS_URL, credential, CODEX_RESET_CREDITS_TIMEOUT_MS);
+  return response.ok ? asFields(await response.json()) : null;
 };
 
 const usageWindowsOf = (payload: CodexFields | null) => {
@@ -134,14 +144,15 @@ const usageWindowsOf = (payload: CodexFields | null) => {
   return windows;
 };
 
-const usageResult = (payload: CodexFields | null, accountLabel: string | null = null) => buildResult({
-  providerId,
-  providerName,
-  ok: true,
-  configured: true,
-  usage: { windows: usageWindowsOf(payload) },
-  accountLabel
-});
+const usageResult = async (payload: CodexFields | null, credential: UsageCredential, accountLabel: string | null = null) => {
+  const usage: ProviderUsage = { windows: usageWindowsOf(payload) };
+  const limitResets = await codexLimitResetsOf(payload, () => readResetCredits(credential));
+  if (limitResets.length > 0) {
+    usage.limitResets = limitResets;
+    usage.limitResetAccount = codexAccountMarkerOf(credential);
+  }
+  return buildResult({ providerId, providerName, ok: true, configured: true, usage, accountLabel });
+};
 
 const failure = (error: string, configured = true) => buildResult({ providerId, providerName, ok: false, configured, error });
 
@@ -158,7 +169,7 @@ const usageFromCodexCli = async () => {
   const response = await requestUsage(login).catch(unlessTimedOut);
   if (!response?.ok) return null;
   const payload = asFields(await response.json());
-  return usageResult(payload, asNonEmptyString(payload?.email) ?? signInEmailOf(login.accessToken));
+  return usageResult(payload, login, asNonEmptyString(payload?.email) ?? signInEmailOf(login.accessToken));
 };
 
 export const fetchQuota = async () => {
@@ -171,7 +182,7 @@ export const fetchQuota = async () => {
 
   try {
     const response = await requestUsage({ accessToken, accountId });
-    if (response.ok) return usageResult(asFields(await response.json()));
+    if (response.ok) return await usageResult(asFields(await response.json()), { accessToken, accountId });
     if (response.status !== 401) return failure(`API error: ${response.status}`);
 
     const body = asFields(await response.json().catch(unlessTimedOut));

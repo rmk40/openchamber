@@ -225,6 +225,96 @@ test('provider folds are independent, remembered, and leave the active headline 
   }
 });
 
+test('a refresh lists the limit resets a provider holds, an unreadable list costs only itself, and a reset is spent only after confirming', async () => {
+  const { dom, root, container, close } = mountUsage();
+  const WorkStatusUsageSection = await loadUsageSection();
+  const previousUI = useUIStore.getState();
+  const previousQuota = useQuotaStore.getState();
+  const window5h = {
+    usedPercent: 42, remainingPercent: 58, windowSeconds: 18000,
+    resetAfterSeconds: null, resetAt: null, resetAtFormatted: null, resetAfterFormatted: null,
+  };
+  const answer = (providerId: ProviderResult['providerId'], providerName: string): ProviderResult => ({
+    providerId, providerName, configured: true, ok: true, fetchedAt: 123, usage: { windows: { '5h': window5h } },
+  });
+  const endsNextYear = new Date(new Date().getFullYear() + 1, 2, 9, 12).getTime();
+  const served = {
+    claude: { ...answer('claude', 'Claude'), usage: { windows: { '5h': window5h }, limitResetAccount: 'the-account-usage-was-read-with', limitResets: [
+      { kind: 'weekly', count: 1, expiresAt: null, spendable: true },
+      { kind: 'model', model: 'Fable', count: 2, expiresAt: endsNextYear },
+    ] } },
+    codex: { ...answer('codex', 'Codex'), usage: { windows: { '5h': { ...window5h, usedPercent: 7, remainingPercent: 93 } }, limitResets: [
+      { kind: 'a kind this client does not know', count: 1, expiresAt: null },
+    ] } },
+  };
+  const spent: Array<{ path: string; body: string }> = [];
+  const network = spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const path = new URL(input instanceof Request ? input.url : input.toString(), dom.location.href).pathname;
+    if (init?.method === 'POST') {
+      spent.push({ path, body: `${init.body}` });
+      served.claude = { ...served.claude, usage: { ...served.claude.usage, limitResets: served.claude.usage.limitResets.filter(({ kind }) => kind !== 'weekly') } };
+      return Response.json({ success: true });
+    }
+    if (path === '/api/quota/providers') return Response.json({ providers: ['claude', 'codex'] });
+    if (path === '/api/quota/claude') return Response.json(served.claude);
+    if (path === '/api/quota/codex') return Response.json(served.codex);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  const rowsOf = (providerName: string) => {
+    const body = Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-controls]'))
+      .map((candidate) => ({ name: document.getElementById(candidate.getAttribute('aria-labelledby') ?? '')?.textContent, id: candidate.getAttribute('aria-controls') }))
+      .find(({ name }) => name?.startsWith(providerName));
+    return Array.from(document.getElementById(body?.id ?? '')?.children ?? []).map((row) => row.textContent);
+  };
+
+  try {
+    useUIStore.setState({ workStatusExpandedSections: { usage: true } });
+    useQuotaStore.setState({
+      dropdownProviderIds: ['claude', 'codex'],
+      results: [answer('claude', 'Claude'), answer('codex', 'Codex')],
+      displayMode: 'usage',
+    });
+    await act(async () => root.render(<I18nProvider><WorkStatusUsageSection visible={false} /></I18nProvider>));
+    expect(rowsOf('Claude')).toEqual(['5-Hour42%']);
+
+    const refresh = container.querySelector<HTMLButtonElement>('button[aria-label="Refresh usage"]');
+    if (!refresh) throw new Error('Missing refresh button');
+    await act(async () => refresh.click());
+
+    expect(rowsOf('Claude')).toEqual(['5-Hour42%', 'Weekly resets available1', 'Fable resets availableuntil Mar 92']);
+    expect(rowsOf('Codex')).toEqual(['5-Hour7%']);
+
+    const spendButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label="Use a reset now"]'));
+    const choose = async (label: string) => {
+      const choice = Array.from(document.querySelectorAll('button')).find((candidate) => candidate.textContent === label);
+      if (!choice) throw new Error(`Missing dialog button: ${label}`);
+      await act(async () => {
+        choice.click();
+        choice.click();
+      });
+    };
+    expect(spendButtons().length).toBe(1);
+
+    await act(async () => spendButtons()[0]?.click());
+    expect(document.body.textContent).toContain("Claude sets your weekly limit back to full right away. This uses one reset and can't be undone.");
+    expect(document.querySelector('[data-slot="dialog-content"]')?.hasAttribute('data-work-status-popup')).toBe(true);
+    await choose('Cancel');
+    expect(spent).toEqual([]);
+
+    await act(async () => spendButtons()[0]?.click());
+    await choose('Use reset');
+    for (let turn = 0; turn < 50 && rowsOf('Claude').length > 2; turn += 1) await act(async () => { await Promise.resolve(); });
+    expect(spent).toEqual([{ path: '/api/quota/claude/limit-reset/use', body: '{"kind":"weekly","account":"the-account-usage-was-read-with"}' }]);
+    expect(rowsOf('Claude')).toEqual(['5-Hour42%', 'Fable resets availableuntil Mar 92']);
+    expect(spendButtons().length).toBe(0);
+  } finally {
+    await close();
+    network.mockRestore();
+    useUIStore.setState(previousUI);
+    useQuotaStore.setState(previousQuota);
+  }
+});
+
 test('initial visible usage waits for readiness, then runs ahead of queued background metadata', async () => {
   const dom = installHookTestDom();
   const locationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');

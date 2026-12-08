@@ -180,6 +180,68 @@ describe('Claude quota provider', () => {
     expect(other.selection).not.toContain('selected');
   });
 
+  it('asks for limit resets as Claude Code and reports the ones the account holds', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      ...PAYLOAD,
+      cedar_ember: {
+        eligible: true,
+        grants: [{ resets_left: 2, starts_at: '2020-01-01T00:00:00Z', ends_at: '2999-01-01T00:00:00Z', clears: ['seven_day'], paused: false }],
+      },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await fetchQuota();
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.anthropic.com/api/oauth/usage?cedar_ember=1');
+    expect(init.headers['User-Agent']).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/);
+    expect(result.usage.limitResets).toEqual([{ kind: 'weekly', count: 2, expiresAt: Date.parse('2999-01-01T00:00:00Z') }]);
+  });
+
+  it('reports no limit resets field when the account holds none', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(PAYLOAD)));
+
+    expect((await fetchQuota()).usage.limitResets).toBeUndefined();
+  });
+
+  it('warns once when Anthropic hides limit resets from the pinned Claude Code version', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      ...PAYLOAD,
+      cedar_ember: { eligible: false, ineligible_reason: 'cli_version', grants: [] },
+    })));
+
+    const first = await fetchQuota();
+    await fetchQuota();
+
+    expect(first.ok).toBe(true);
+    expect(first.usage.windows['5h'].usedPercent).toBe(5);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('drops a limit reset that ends while Anthropic rate limits', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-10T21:00:00Z') });
+    try {
+      credential.mockReturnValue({ ...CREDENTIAL, expiresAt: Date.parse('2026-12-11T21:00:00Z') });
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(jsonResponse({
+          ...PAYLOAD,
+          cedar_ember: { grants: [{ resets_left: 1, ends_at: '2026-12-10T22:00:00Z', clears: ['seven_day'], paused: false }] },
+        }))
+        .mockResolvedValueOnce(errorResponse(429, { 'retry-after': '3600' })));
+
+      expect((await fetchQuota()).usage.limitResets).toHaveLength(1);
+      vi.setSystemTime(Date.parse('2026-12-10T22:30:00Z'));
+      const rateLimited = await fetchQuota();
+
+      expect(rateLimited.usage.windows['5h'].usedPercent).toBe(5);
+      expect(rateLimited.usage.limitResets).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces concurrent refreshes into one Anthropic request', async () => {
     let resolveResponse;
     const fetchMock = vi.fn().mockReturnValue(new Promise((resolve) => {

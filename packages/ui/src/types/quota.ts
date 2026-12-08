@@ -80,8 +80,18 @@ export interface ConsoleBudgets {
   budgets: ConsoleBudget[];
 }
 
+export interface UsageLimitReset {
+  kind: 'session' | 'weekly' | 'model' | 'general';
+  model?: string;
+  count: number;
+  expiresAt: number | null;
+  spendable?: boolean;
+}
+
 interface ProviderUsage extends UsageWindows {
   models?: Record<string, UsageWindows>;
+  limitResets?: UsageLimitReset[];
+  limitResetAccount?: string;
   consoleBudgets?: ConsoleBudgets;
 }
 

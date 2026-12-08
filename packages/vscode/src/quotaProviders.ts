@@ -15,7 +15,8 @@ import { miniMaxStatusError } from '../../web/server/lib/quota/providers/minimax
 import { codexUnauthorizedMessage } from '../../web/server/lib/quota/providers/codex-unauthorized.js';
 import { readCodexCliLogin, signInEmailOf } from '../../web/server/lib/quota/providers/codex-cli.js';
 import { codexCredentialEntry } from '../../web/server/lib/quota/providers/codex-credential.js';
-import { isUsageTimeout, requestCodexUsage, requestUsageWithDeadline, type UsageResponse } from './usageRequest';
+import { isUsageTimeout, requestCodexUsage, type UsageResponse } from './usageRequest';
+import { requestClaudeUsage, withClaudeLimitResets, withCodexLimitResets, type ClaudeLimitResetFields, type UsageLimitReset } from './usageLimitResets';
 import { formatCredits } from '../../web/server/lib/quota/utils/formatters.js';
 import { fetchCursorSummaryWindow } from '../../web/server/lib/quota/providers/cursor-summary.js';
 
@@ -46,6 +47,7 @@ type UsageWindow = {
 type ProviderUsage = {
   windows: Record<string, UsageWindow>;
   models?: Record<string, ProviderUsage>;
+  limitResets?: UsageLimitReset[];
   consoleBudgets?: ConsoleBudgets;
 };
 
@@ -824,12 +826,12 @@ const codexErrorBodySchema = z.object({ error: z.object({ type: z.string() }) })
 // SAFETY: every field of the payload is read through toNumber/toTimestamp/asNonEmptyString, so a shape other than the one asserted yields no window rather than a wrong one.
 const codexUsagePayloadOf = (response: UsageResponse) => response.json() as Promise<OpenAiUsagePayload>;
 
-const codexUsageResult = (payload: OpenAiUsagePayload, accountLabel: string | null = null): ProviderResult => buildResult({
+const codexUsageResult = async (payload: OpenAiUsagePayload, login: Parameters<typeof withCodexLimitResets>[2], accountLabel: string | null = null): Promise<ProviderResult> => buildResult({
   providerId: 'codex',
   providerName: 'Codex',
   ok: true,
   configured: true,
-  usage: { windows: codexUsageWindowsOf(payload) },
+  usage: await withCodexLimitResets<ProviderUsage>({ windows: codexUsageWindowsOf(payload) }, payload, login),
   accountLabel,
 });
 
@@ -852,7 +854,7 @@ const codexUsageFromCli = async (): Promise<ProviderResult | null> => {
   const response = await requestCodexUsage(login.accessToken, login.accountId).catch(unlessTimedOut);
   if (!response?.ok) return null;
   const payload = await codexUsagePayloadOf(response);
-  return codexUsageResult(payload, asNonEmptyString(payload?.email) ?? signInEmailOf(login.accessToken));
+  return codexUsageResult(payload, login, asNonEmptyString(payload?.email) ?? signInEmailOf(login.accessToken));
 };
 
 const fetchCodexQuota = async (): Promise<ProviderResult> => {
@@ -865,7 +867,7 @@ const fetchCodexQuota = async (): Promise<ProviderResult> => {
 
   try {
     const response = await requestCodexUsage(accessToken, accountId);
-    if (response.ok) return codexUsageResult(await codexUsagePayloadOf(response));
+    if (response.ok) return await codexUsageResult(await codexUsagePayloadOf(response), { accessToken, accountId });
     if (response.status !== 401) return codexFailure(`API error: ${response.status}`);
     const body = codexErrorBodySchema.safeParse(await response.json().catch(unlessTimedOut));
     if (!body.success || body.data.error.type !== 'rejected_by_access_enforcement') {
@@ -940,6 +942,7 @@ const CLAUDE_DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const CLAUDE_MAX_COOLDOWN_MS = 60 * 60 * 1000;
 let claudeCredentialFingerprint: string | null = null;
 let claudeCachedUsage: ProviderUsage | null = null;
+let claudeCachedPayload: ClaudeLimitResetFields = {};
 let claudeCooldownUntil = 0;
 
 const claudeCooldownFromResponse = (response: UsageResponse): number => {
@@ -964,7 +967,7 @@ const buildClaudeRateLimitResult = (): ProviderResult => (
         providerName: 'Claude',
         ok: true,
         configured: true,
-        usage: claudeCachedUsage,
+        usage: withClaudeLimitResets(claudeCachedUsage, claudeCachedPayload),
       })
     : buildResult({
         providerId: 'claude',
@@ -1077,13 +1080,7 @@ const fetchClaudeQuota = async (): Promise<ProviderResult> => {
   if (Date.now() < claudeCooldownUntil) return buildClaudeRateLimitResult();
 
   try {
-    const response = await requestUsageWithDeadline('https://api.anthropic.com/api/oauth/usage', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'anthropic-beta': 'oauth-2025-04-20',
-      },
-    });
+    const response = await requestClaudeUsage(accessToken);
 
     if (response.status === 429) {
       claudeCooldownUntil = Date.now() + claudeCooldownFromResponse(response);
@@ -1123,12 +1120,13 @@ const fetchClaudeQuota = async (): Promise<ProviderResult> => {
     const payload = await response.json() as Record<string, unknown>;
     const usage = buildClaudeUsage(payload);
     claudeCachedUsage = usage;
+    claudeCachedPayload = payload;
     return buildResult({
       providerId: 'claude',
       providerName: 'Claude',
       ok: true,
       configured: true,
-      usage,
+      usage: withClaudeLimitResets(usage, payload),
     });
   } catch (error) {
     const timedOut = isUsageTimeout(error);

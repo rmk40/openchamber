@@ -1,9 +1,16 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { configureOpenCodeCredentials } from '../opencode/auth.js';
 import { attachExtensionQuotaProvider, detachExtensionQuotaProvider } from './extension-registry.js';
+import { configureClaudeCredentialEnvironment } from './providers/claude/auth.js';
+import { fetchQuota as readClaudeUsage, resetClaudeQuotaCache } from './providers/claude/index.js';
+import { fetchQuota as readCodexUsage } from './providers/codex.js';
 import { QuotaRouteError } from './route-error.js';
 import { registerQuotaRoutes } from './routes.js';
 
@@ -109,5 +116,262 @@ describe('z.ai gift reset activation route', () => {
     expect(response.status).toBe(400);
     expect(response.body.code).toBe('INVALID_REQUEST');
     expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
+describe('limit reset use route', () => {
+  const ORGANIZATION = '0b7c2a55-3f6e-4d0a-9c1b-2f4e6a8c0d11';
+  const grant = (overrides) => ({ id: 'full_nov_2026', resets_left: 1, clears: ['seven_day'], paused: false, usable_now: true, ...overrides });
+  const usage = (grants, nextGrantId) => ({
+    limits: [{ kind: 'weekly_scoped', percent: 3, scope: { model: { display_name: 'Fable' } } }],
+    cedar_ember: { eligible: true, grants, next_grant_id: nextGrantId },
+  });
+  let home;
+
+  // Runs each upstream answer in order and records what was asked.
+  const upstreamAnswering = (...answers) => {
+    const asked = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      asked.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
+      const answer = answers[asked.length - 1];
+      if (!answer) throw new Error(`Unexpected request: ${url}`);
+      return Response.json(answer.body, { status: answer.status ?? 200 });
+    }));
+    return asked;
+  };
+  const use = (providerId, body) => request(app({})).post(`/api/quota/${providerId}/limit-reset/use`).send(body);
+  // What the panel holds after a usage read: the marker of the sign-in the resets were read with.
+  const claudeAccountShown = async () => {
+    upstreamAnswering({ body: usage([grant({})], 'full_nov_2026') });
+    return (await readClaudeUsage()).usage.limitResetAccount;
+  };
+  const codexAccountShown = async (...usageAnswers) => {
+    upstreamAnswering(...usageAnswers, { body: { credits: [] } });
+    return (await readCodexUsage()).usage.limitResetAccount;
+  };
+  const CODEX_USAGE = { body: { rate_limit: {}, rate_limit_reset_credits: { available_count: 1 } } };
+  const CODEX_REFUSES_STORED = { status: 401, body: { error: { type: 'rejected_by_access_enforcement' } } };
+  const signInCodexCli = () => fs.writeFileSync(path.join(home, 'codex', 'auth.json'), JSON.stringify({ tokens: { access_token: 'cli-token', account_id: 'acct_cli' } }));
+
+  beforeEach(() => {
+    resetClaudeQuotaCache();
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-reset-home-'));
+    fs.mkdirSync(path.join(home, 'claude'));
+    fs.writeFileSync(path.join(home, 'claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'claude-token' } }));
+    fs.mkdirSync(path.join(home, 'codex'));
+    vi.stubEnv('CODEX_HOME', path.join(home, 'codex'));
+    configureClaudeCredentialEnvironment(() => ({ CLAUDE_CONFIG_DIR: path.join(home, 'claude') }));
+    configureOpenCodeCredentials({ list: async () => [
+      { id: 'test-claude', integrationID: 'claude-agent', label: 'default', active: true, value: { type: 'oauth', methodID: 'test', access: '', refresh: '', expires: 0 } },
+      { id: 'test-openai', integrationID: 'openai', label: 'default', active: true, value: { type: 'oauth', methodID: 'test', access: 'codex-token', refresh: 'r', expires: 0, metadata: { accountId: 'acct_1' } } },
+    ] });
+  });
+
+  afterEach(() => {
+    configureOpenCodeCredentials(null);
+    configureClaudeCredentialEnvironment(() => process.env);
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('spends the reset Anthropic uses next, as Claude Code, in the account the token belongs to', async () => {
+    const account = await claudeAccountShown();
+    const asked = upstreamAnswering(
+      { body: usage([grant({})], 'full_nov_2026') },
+      { body: { organization: { uuid: ORGANIZATION } } },
+      { body: { result: 'reset', resets_left: 0 } },
+    );
+
+    const response = await use('claude', { kind: 'weekly', account });
+
+    expect(response.status).toBe(200);
+    expect(asked.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1',
+      'GET https://api.anthropic.com/api/oauth/profile',
+      `POST https://api.anthropic.com/api/organizations/${ORGANIZATION}/reset_rate_limits`,
+    ]);
+    expect(asked[2].body).toEqual({ program: 'cedar_ember', grant_id: 'full_nov_2026', request_id: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/) });
+    expect(asked[2].headers.Authorization).toBe('Bearer claude-token');
+    expect(asked[2].headers['User-Agent']).toMatch(/^claude-cli\//);
+  });
+
+  it('refuses a Claude reset when the sign-in is not the one the shown resets were read with, even after a failed read as the new one', async () => {
+    const account = await claudeAccountShown();
+    fs.writeFileSync(path.join(home, 'claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'another-account-token' } }));
+    upstreamAnswering({ status: 429, body: {} });
+    expect((await readClaudeUsage()).ok).toBe(false);
+    const asked = upstreamAnswering();
+
+    const response = await use('claude', { kind: 'weekly', account });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe('The Claude sign-in changed since usage was read. Refresh usage and try again.');
+    expect(asked).toHaveLength(0);
+  });
+
+  it('does not spend a Claude reset whose kind Anthropic does not state', async () => {
+    const account = await claudeAccountShown();
+    const asked = upstreamAnswering({ body: usage([grant({ clears: ['maple_sundial'] })], 'full_nov_2026') });
+
+    const response = await use('claude', { kind: 'general', account });
+
+    expect(response.status).toBe(409);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('spends the kind the user confirmed, whichever grant Anthropic names as next', async () => {
+    const account = await claudeAccountShown();
+    const grants = [
+      grant({}),
+      grant({ id: 'fable_spent', clears: ['seven_day_overage_included'], resets_left: 0, usable_now: false }),
+      grant({ id: 'fable_waiting', clears: ['seven_day_overage_included'], usable_now: false }),
+      grant({ id: 'fable_launch', clears: ['seven_day_overage_included'] }),
+    ];
+    const asked = upstreamAnswering(
+      { body: usage(grants, 'full_nov_2026') },
+      { body: { organization: { uuid: ORGANIZATION } } },
+      { body: { result: 'reset' } },
+    );
+
+    const response = await use('claude', { kind: 'model', model: 'Fable', account });
+
+    expect(response.status).toBe(200);
+    expect(asked[2].body.grant_id).toBe('fable_launch');
+  });
+
+  it('refuses a Claude reset of a kind no grant can give right now, without spending anything', async () => {
+    const account = await claudeAccountShown();
+    const asked = upstreamAnswering({ body: usage([grant({}), grant({ id: 'fable_waiting', clears: ['seven_day_overage_included'], usable_now: false })], 'full_nov_2026') });
+
+    const response = await use('claude', { kind: 'model', model: 'Fable', account });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ code: 'RESET_REFUSED', error: 'No reset of this kind can be used right now. Refresh usage and try again.' });
+    expect(asked).toHaveLength(1);
+  });
+
+  it.each([
+    [{ result: 'not_limited' }, 'Anthropic allows this reset only after a limit is reached.'],
+    [{ result: 'unavailable', reason: 'cooldown' }, 'Anthropic refused the reset (cooldown).'],
+  ])('reports the refusal Anthropic answers with: %j', async (answer, error) => {
+    const account = await claudeAccountShown();
+    upstreamAnswering({ body: usage([grant({})], 'full_nov_2026') }, { body: { organization: { uuid: ORGANIZATION } } }, { body: answer });
+
+    const response = await use('claude', { kind: 'weekly', account });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe(error);
+  });
+
+  it('spends a banked Codex reset with the sign-in that reads usage', async () => {
+    const account = await codexAccountShown(CODEX_USAGE);
+    const asked = upstreamAnswering(CODEX_USAGE, { body: { code: 'reset', windows_reset: 2 } });
+
+    const response = await use('codex', { kind: 'general', account });
+
+    expect(response.status).toBe(200);
+    expect(asked.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'GET https://chatgpt.com/backend-api/wham/usage',
+      'POST https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume',
+    ]);
+    expect(asked[1].headers.Authorization).toBe('Bearer codex-token');
+    expect(asked[1].body).toEqual({ redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  });
+
+  it('says so when OpenAI finds nothing to reset and keeps the reset', async () => {
+    const account = await codexAccountShown(CODEX_USAGE);
+    upstreamAnswering(CODEX_USAGE, { body: { code: 'nothing_to_reset', windows_reset: 0 } });
+
+    const response = await use('codex', { kind: 'general', account });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe('OpenAI says your Codex limits do not need a reset right now. No reset was used.');
+  });
+
+  it('spends with the Codex CLI sign-in when that is the one the shown resets were read with, and asks to spend once', async () => {
+    signInCodexCli();
+    const account = await codexAccountShown(CODEX_REFUSES_STORED, CODEX_USAGE);
+    const asked = upstreamAnswering(CODEX_REFUSES_STORED, CODEX_USAGE, { body: { code: 'reset', windows_reset: 1 } });
+
+    const response = await use('codex', { kind: 'general', account });
+
+    expect(response.status).toBe(200);
+    expect(asked.map(({ method, headers }) => `${method} ${headers.Authorization}`)).toEqual(['GET Bearer codex-token', 'GET Bearer cli-token', 'POST Bearer cli-token']);
+  });
+
+  it('refuses a Codex reset when usage is now read with another sign-in than the shown resets were', async () => {
+    signInCodexCli();
+    const account = await codexAccountShown(CODEX_USAGE);
+    const asked = upstreamAnswering(CODEX_REFUSES_STORED, CODEX_USAGE);
+
+    const response = await use('codex', { kind: 'general', account });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe('The Codex sign-in changed since usage was read. Refresh usage and try again.');
+    expect(asked.map(({ method }) => method)).toEqual(['GET', 'GET']);
+  });
+
+  it('does not fall back to another sign-in when OpenAI refuses the spend itself', async () => {
+    signInCodexCli();
+    const account = await codexAccountShown(CODEX_USAGE);
+    const asked = upstreamAnswering(CODEX_USAGE, CODEX_REFUSES_STORED);
+
+    const response = await use('codex', { kind: 'general', account });
+
+    expect(response.status).toBe(502);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('answers a second spend for the same provider while the first is still running, and spends once', async () => {
+    const account = await codexAccountShown(CODEX_USAGE);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const asked = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      asked.push(init.method);
+      if (init.method === 'GET') return Response.json(CODEX_USAGE.body);
+      await held;
+      return Response.json({ code: 'reset', windows_reset: 1 });
+    }));
+    const server = app({});
+
+    const first = request(server).post('/api/quota/codex/limit-reset/use').send({ kind: 'general', account }).then((response) => response);
+    await vi.waitFor(() => expect(asked).toEqual(['GET', 'POST']));
+    const second = await request(server).post('/api/quota/codex/limit-reset/use').send({ kind: 'general', account });
+    release();
+
+    expect(second.status).toBe(409);
+    expect(second.body.error).toBe('A limit reset is already being used. Wait for it to finish.');
+    expect((await first).status).toBe(200);
+    expect(asked).toEqual(['GET', 'POST']);
+  });
+
+  it('refuses a request that is not JSON, the kind a web page can send across origins without asking', async () => {
+    const asked = upstreamAnswering();
+    const server = express();
+    server.use(express.urlencoded({ extended: true }));
+    registerQuotaRoutes(server, { getQuotaProviders: async () => ({}) });
+
+    const response = await request(server).post('/api/quota/codex/limit-reset/use').type('form').send({ kind: 'general', account: 'any' });
+
+    expect(response.status).toBe(415);
+    expect(asked).toHaveLength(0);
+  });
+
+  it.each([
+    ['zai-coding-plan', { kind: 'weekly', account: 'any' }, 404, 'UNSUPPORTED_PROVIDER'],
+    ['claude', { kind: 'everything', account: 'any' }, 400, 'INVALID_REQUEST'],
+    ['claude', { kind: 'weekly' }, 400, 'INVALID_REQUEST'],
+    ['codex', { kind: 'weekly', account: 'any' }, 400, 'INVALID_REQUEST'],
+    ['codex', { kind: 'general', model: 'Fable', account: 'any' }, 400, 'INVALID_REQUEST'],
+  ])('answers %s with %j without calling upstream', async (providerId, body, status, code) => {
+    const asked = upstreamAnswering();
+
+    const response = await use(providerId, body);
+
+    expect(response.status).toBe(status);
+    expect(response.body.code).toBe(code);
+    expect(asked).toHaveLength(0);
   });
 });

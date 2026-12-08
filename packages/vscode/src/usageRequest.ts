@@ -1,3 +1,5 @@
+import { CODEX_RESET_CREDITS_TIMEOUT_MS, CODEX_RESET_CREDITS_URL } from '../../web/server/lib/quota/providers/codex-limit-resets.js';
+
 const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 const USAGE_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -9,8 +11,8 @@ const rethrowWithDeadline = (signal: AbortSignal) => (error: Error): never => {
   throw signal.aborted ? signal.reason : error;
 };
 
-export const requestUsageWithDeadline = async (url: string, init: RequestInit): Promise<UsageResponse> => {
-  const signal = AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS);
+export const requestUsageWithDeadline = async (url: string, init: RequestInit, timeoutMs = USAGE_REQUEST_TIMEOUT_MS): Promise<UsageResponse> => {
+  const signal = AbortSignal.timeout(timeoutMs);
   const rethrow = rethrowWithDeadline(signal);
   const response = await fetch(url, { ...init, signal }).catch(rethrow);
   return {
@@ -21,7 +23,7 @@ export const requestUsageWithDeadline = async (url: string, init: RequestInit): 
   };
 };
 
-export const requestCodexUsage = (accessToken: string, accountId: string | null | undefined): Promise<UsageResponse> => requestUsageWithDeadline(CODEX_USAGE_URL, {
+const requestCodex = (url: string, accessToken: string, accountId: string | null | undefined, timeoutMs?: number): Promise<UsageResponse> => requestUsageWithDeadline(url, {
   method: 'GET',
   redirect: 'error',
   headers: {
@@ -29,4 +31,8 @@ export const requestCodexUsage = (accessToken: string, accountId: string | null 
     'Content-Type': 'application/json',
     ...(accountId ? { 'ChatGPT-Account-Id': accountId } : {}),
   },
-});
+}, timeoutMs);
+
+export const requestCodexUsage = (accessToken: string, accountId: string | null | undefined): Promise<UsageResponse> => requestCodex(CODEX_USAGE_URL, accessToken, accountId);
+
+export const requestCodexResetCredits = (accessToken: string, accountId: string | null | undefined): Promise<UsageResponse> => requestCodex(CODEX_RESET_CREDITS_URL, accessToken, accountId, CODEX_RESET_CREDITS_TIMEOUT_MS);

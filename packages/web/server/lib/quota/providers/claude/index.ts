@@ -8,12 +8,14 @@ import { readOpenCodeCredentials } from '../../../opencode/auth.js';
 import type { LegacyAuthFile } from '../../../opencode/auth.js';
 import { findClaudeCredential, isClaudeConnected, readClaudeCredentialContext } from './auth.js';
 import type { ClaudeCredential, ClaudeCredentialContext } from './auth.js';
+import { CLAUDE_CODE_USER_AGENT, CLAUDE_USAGE_URL, claudeUsagePayloadOf, resetClaudeClientVersionWarning, warnWhenClaudeRefusesClientVersion } from './limit-resets.js';
+import type { ClaudeLimitResetFields } from './limit-resets.js';
 import { toClaudeUsage } from './transforms.js';
+import { claudeAccountMarkerOf } from '../../utils/account-marker.js';
 
 export const providerId = 'claude';
 export const providerName = 'Claude';
 
-const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const OAUTH_BETA_HEADER = 'oauth-2025-04-20';
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_COOLDOWN_MS = 60 * 60 * 1000;
@@ -22,7 +24,7 @@ const SESSION_EXPIRED_ERROR = 'Claude session expired. Open Claude Code to sign 
 const USAGE_DENIED_ERROR = 'Anthropic does not let this Claude token read usage. A token from `claude setup-token` cannot; a Claude Code sign-in (`/login`) can.';
 const ACCOUNT_CHANGED_ERROR = 'Claude usage account changed. Refresh usage again.';
 
-let cachedUsage: { fingerprint: string; usage: ProviderUsage; planLabel: string | null } | null = null;
+let cachedUsage: { fingerprint: string; payload: ClaudeLimitResetFields; planLabel: string | null; account: string } | null = null;
 let cooldownUntil = 0;
 type PendingFetch = { context: ClaudeCredentialContext; promise: Promise<QuotaResult> };
 let pendingFetch: PendingFetch | null = null;
@@ -44,6 +46,17 @@ const cooldownFromHeader = (response: Response) => {
   return DEFAULT_COOLDOWN_MS;
 };
 
+const usageOf = (payload: ClaudeLimitResetFields, account: string) => {
+  const { windows, models, limitResets } = toClaudeUsage(payload);
+  const usage: ProviderUsage = { windows };
+  if (Object.keys(models).length > 0) usage.models = models;
+  if (limitResets.length > 0) {
+    usage.limitResets = limitResets;
+    usage.limitResetAccount = account;
+  }
+  return usage;
+};
+
 const cachedResultFor = (fingerprint: string, planLabel: string | null) => {
   if (!cachedUsage || cachedUsage.fingerprint !== fingerprint) return null;
   return buildResult({
@@ -51,7 +64,7 @@ const cachedResultFor = (fingerprint: string, planLabel: string | null) => {
     providerName,
     ok: true,
     configured: true,
-    usage: cachedUsage.usage,
+    usage: usageOf(cachedUsage.payload, cachedUsage.account),
     planLabel: planLabel ?? cachedUsage.planLabel
   });
 };
@@ -100,12 +113,14 @@ const fetchQuotaUncoalesced = async (context: ClaudeCredentialContext, isCurrent
 
   let response;
   try {
-    response = await fetchWithOutboundProxy(USAGE_URL, {
+    response = await fetchWithOutboundProxy(CLAUDE_USAGE_URL, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${credential.accessToken}`,
-        'anthropic-beta': OAUTH_BETA_HEADER
+        'anthropic-beta': OAUTH_BETA_HEADER,
+        'User-Agent': CLAUDE_CODE_USER_AGENT
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
   } catch (error) {
@@ -133,25 +148,25 @@ const fetchQuotaUncoalesced = async (context: ClaudeCredentialContext, isCurrent
     return failure(`API error: ${response.status}`);
   }
 
-  let payload: unknown;
+  let payload: ClaudeLimitResetFields;
   try {
-    payload = await response.json();
+    payload = claudeUsagePayloadOf(await response.json());
   } catch (error) {
     if (error instanceof DOMException && error.name === 'TimeoutError') return failure('Request timed out');
     return failure('Unexpected response from Anthropic');
   }
   if (!isCurrent()) return failure(ACCOUNT_CHANGED_ERROR);
 
-  const { windows, models } = toClaudeUsage(payload);
-  const usage = Object.keys(models).length > 0 ? { windows, models } : { windows };
-  cachedUsage = { fingerprint, usage, planLabel: credential.planLabel };
+  warnWhenClaudeRefusesClientVersion(payload);
+  const account = claudeAccountMarkerOf(credential);
+  cachedUsage = { fingerprint, payload, planLabel: credential.planLabel, account };
 
   return buildResult({
     providerId,
     providerName,
     ok: true,
     configured: true,
-    usage,
+    usage: usageOf(payload, account),
     planLabel: credential.planLabel
   });
 };
@@ -186,9 +201,16 @@ export const fetchQuota = () => {
   return pending.promise;
 };
 
+export const forgetClaudeUsage = () => {
+  cachedUsage = null;
+  cooldownUntil = 0;
+  pendingFetch = null;
+};
+
 export const resetClaudeQuotaCache = () => {
   cachedUsage = null;
   cooldownUntil = 0;
   pendingFetch = null;
   lastFingerprint = null;
+  resetClaudeClientVersionWarning();
 };

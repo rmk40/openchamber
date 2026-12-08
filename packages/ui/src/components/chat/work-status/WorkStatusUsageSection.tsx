@@ -11,12 +11,62 @@ import { useQuotaAutoRefresh, useQuotaStore } from '@/stores/useQuotaStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useUsageProviderGroups, type UsageProviderGroup } from '@/components/usage/usageGroups';
 import { UsageGiftResetButton } from '@/components/usage/UsageGiftResetButton';
+import { useLimitResetButton } from '@/components/usage/UsageLimitResetButton';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { pickUsageHeadline } from './usageHeadline';
 import { WorkStatusRow, WorkStatusCollapsibleSection, WorkStatusValue } from './WorkStatusPrimitives';
 import { useReportWorkStatusPresence } from './presenceContext';
 import { WorkStatusTouchContext } from './touchContext';
 import { usageValueTone } from './usageValueTone';
+import type { UsageLimitReset } from '@/types';
+
+const LIMIT_RESET_LABEL_KEY = {
+  session: 'chat.workStatus.usage.limitReset.session',
+  weekly: 'chat.workStatus.usage.limitReset.weekly',
+  general: 'chat.workStatus.usage.limitReset.general',
+} as const;
+
+const LimitResetRow: React.FC<{ group: UsageProviderGroup; reset: UsageLimitReset }> = ({ group, reset }) => {
+  const { t } = useI18n();
+  const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
+  const label = reset.kind === 'model'
+    ? t('chat.workStatus.usage.limitReset.model', { model: reset.model ?? '' })
+    : t(LIMIT_RESET_LABEL_KEY[reset.kind]);
+  const endsShort = formatQuotaResetShort(reset.expiresAt, null, timeFormatPreference);
+  const endsFull = formatQuotaResetLabel(reset.expiresAt, null, timeFormatPreference);
+  const spend = useLimitResetButton(group, reset);
+  return (
+    <>
+    <WorkStatusRow
+      leading={<span aria-hidden className="size-[13px] shrink-0" />}
+      muted
+      label={(
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          <span className="truncate">{label}</span>
+          {endsShort ? (
+            <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
+              {t('chat.workStatus.usage.limitReset.until', { date: endsShort })}
+            </span>
+          ) : null}
+        </span>
+      )}
+      tooltip={(
+        <span className="flex flex-col gap-0.5">
+          <span>{label}</span>
+          {endsFull ? <span>{t('chat.workStatus.usage.limitReset.until', { date: endsFull })}</span> : null}
+        </span>
+      )}
+      value={(
+        <span className="inline-flex items-center gap-1">
+          {spend.button}
+          <WorkStatusValue tone="muted">{reset.count}</WorkStatusValue>
+        </span>
+      )}
+    />
+    {spend.dialog}
+    </>
+  );
+};
 
 const UsageProviderRows: React.FC<React.PropsWithChildren<{
   group: UsageProviderGroup;
@@ -27,7 +77,7 @@ const UsageProviderRows: React.FC<React.PropsWithChildren<{
   const sectionId = `usage:provider:${group.providerId}`;
   const expanded = useUIStore((state) => state.workStatusExpandedSections[sectionId]) ?? true;
   const setExpanded = useUIStore((state) => state.setWorkStatusSectionExpanded);
-  const hasRows = group.rows.length > 0;
+  const hasRows = group.rows.length > 0 || group.limitResets.length > 0;
   const status = hasRows ? null : group.status;
 
   return (
@@ -175,6 +225,9 @@ export const WorkStatusUsageSection: React.FC<{ visible?: boolean }> = ({ visibl
               />
             );
           })}
+          {group.limitResets.map((reset) => (
+            <LimitResetRow key={`${group.providerId}-reset-${reset.kind}-${reset.model ?? ''}`} group={group} reset={reset} />
+          ))}
         </UsageProviderRows>
       ))}
     </WorkStatusCollapsibleSection>

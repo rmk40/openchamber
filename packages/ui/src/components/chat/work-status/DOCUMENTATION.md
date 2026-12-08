@@ -956,6 +956,48 @@ The provider body uses `hidden` to leave the layout, tab order and accessibility
 tree. Unmounting it on a provider fold would reset the pending state of a gift
 reset already underway, making a second press possible on reopening.
 
+## Limit resets
+
+Under a provider's limit rows, inside the same fold, the Usage section lists the
+limit resets the account still holds (`usage.limitResets`: Claude's "Limit
+resets", Codex's banked resets), one row per kind of reset: what it restores,
+when the first of them ends, and how many are left. The end time takes the
+format of the reset time on the limit rows above it (`formatQuotaResetShort`,
+so the hour shows in the last week). When the row is tight the name truncates
+and the date and count stay whole; the row's tooltip carries the full name and
+the full date.
+The count is muted text like the other values. The server groups and counts
+them (`packages/web/server/lib/quota/DOCUMENTATION.md`, *Limit resets*); the
+panel only words the kind. A provider that reports none gets no row; one that
+reports resets and no limits still gets its fold, with the reset rows alone.
+
+A row whose reset can be spent now (`spendable`) carries a quiet icon button
+before the count (`components/usage/UsageLimitResetButton.tsx`). It asks first,
+in a dialog with a sentence that says what this kind of reset restores and that
+it cannot be undone; only the dialog's action sends the request, and a second
+press while one is running does nothing. The button spins until the request and
+the read after it have settled, and a toast says whether the reset was used or
+what the provider answered. After a spend the provider's usage is read afresh
+and replaces what was shown even when that read fails, so a spent reset and its
+button never stay on screen. The dialog is a sibling of the row, outside the
+row's tooltip, and carries `data-work-status-popup`, so a press in it does not
+close the floating card. VS Code draws no button: its webview has no bridge for the
+route.
+
+### Why the reset button asks first when the gift button does not
+
+The Z.ai gift button sits on the limit it refills and is disabled while that
+limit is nearly full, so a stray press costs little. A Claude or Codex reset can
+be spent at any usage and is worth a week's allowance, and the row it sits on is
+a count, not a limit; one press without a question would be too easy to regret.
+
+### Why only the work status panel lists them
+
+The usage page and the phone's popover share the same result and could draw the
+rows too. They were asked for here, next to the limits a reset would restore
+while the work is running; the other surfaces stay as they are until someone
+needs the count there.
+
 ## Actions
 
 Rows that name something the app can already show are buttons:

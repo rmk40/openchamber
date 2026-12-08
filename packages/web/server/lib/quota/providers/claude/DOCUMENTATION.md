@@ -3,7 +3,10 @@
 ## Ownership
 
 This folder owns Claude credential discovery, OAuth usage parsing and the
-credential-scoped rate-limit cache. The quota registry and shared formatters
+credential-scoped rate-limit cache. `limit-resets.ts` reads the account's limit
+resets from the same payload and names the client the request goes out as; the
+VS Code extension host imports it too. `limit-reset-claim.ts` spends one of
+those resets for the `limit-reset/use` route. The quota registry and shared formatters
 belong to the parent module. Its Claude semantics are documented in
 `../../DOCUMENTATION.md`.
 

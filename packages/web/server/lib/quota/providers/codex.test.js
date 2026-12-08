@@ -208,6 +208,73 @@ describe('Codex quota windows', () => {
   });
 });
 
+describe('Codex banked limit resets', () => {
+  const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
+  const CREDITS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
+  // An absent summary travels as `undefined`, which JSON leaves out.
+  const usage = (summary) => ({
+    rate_limit: { primary_window: { used_percent: 10, limit_window_seconds: 18000 } },
+    rate_limit_reset_credits: summary,
+  });
+  const credit = (overrides) => ({ id: 'credit', reset_type: 'codex_rate_limits', status: 'available', granted_at: '2026-06-17T00:00:00Z', expires_at: null, ...overrides });
+
+  const stubEndpoints = (usagePayload, creditsAnswer) => {
+    const calls = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      calls.push({ url, headers: init.headers });
+      if (url === USAGE_URL) return Response.json(usagePayload);
+      return creditsAnswer();
+    }));
+    return calls;
+  };
+
+  it('reports the available count dated by the first reset to end', async () => {
+    const calls = stubEndpoints(usage({ available_count: 3 }), () => Response.json({
+      available_count: 3,
+      credits: [
+        credit({ expires_at: '2999-07-17T00:00:00Z' }),
+        credit({ expires_at: '2999-06-01T00:00:00Z' }),
+        credit({ expires_at: null }),
+        credit({ status: 'redeemed', expires_at: '2999-01-01T00:00:00Z' }),
+        credit({ expires_at: '2020-01-01T00:00:00Z' }),
+      ],
+    }));
+
+    const result = await fetchQuota();
+
+    expect(result.usage.limitResets).toEqual([{ kind: 'general', count: 3, expiresAt: Date.parse('2999-06-01T00:00:00Z'), spendable: true }]);
+    expect(result.usage.windows['5h'].usedPercent).toBe(10);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL, CREDITS_URL]);
+    expect(calls[1].headers.Authorization).toBe('Bearer test-token');
+  });
+
+  it.each([
+    ['fails', () => Response.json({}, { status: 500 })],
+    ['cannot be reached', () => { throw new Error('fetch failed'); }],
+    ['is not a list', () => Response.json({ credits: 'nope' })],
+  ])('keeps the count without a date when the credits list %s', async (_name, creditsAnswer) => {
+    stubEndpoints(usage({ available_count: 2 }), creditsAnswer);
+
+    const result = await fetchQuota();
+
+    expect(result.ok).toBe(true);
+    expect(result.usage.limitResets).toEqual([{ kind: 'general', count: 2, expiresAt: null, spendable: true }]);
+  });
+
+  it.each([
+    [{ available_count: 0 }],
+    [{ available_count: 'nope' }],
+    [undefined],
+  ])('reports none and skips the credits list for a summary of %o', async (summary) => {
+    const calls = stubEndpoints(usage(summary), () => Response.json({ credits: [] }));
+
+    const result = await fetchQuota();
+
+    expect(result.usage.limitResets).toBeUndefined();
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
+  });
+});
+
 describe('Codex usage through the Codex CLI sign-in', () => {
   const REFUSED = { error: { type: 'rejected_by_access_enforcement', code: 'no_matching_rule' } };
   const CLI_USAGE = { email: 'cli@example.com', rate_limit: { primary_window: { used_percent: 42, limit_window_seconds: 18000 } } };
